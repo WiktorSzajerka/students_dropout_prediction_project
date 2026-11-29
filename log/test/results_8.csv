@@ -1,0 +1,2 @@
+trial_id,config/lr,config/dropout,config/mlp_layer,config/mlp_hid,config/nemb,config/alpha,config/arm_hid,config/ensemble,val_acc,val_loss,test_acc,test_balanced_acc,epoch
+0,0.001,0.0,2,64,16,1.5,64,True,0.7516930022573364,0.6325574346951076,0.7694394213381555,0.6752082825989146,2

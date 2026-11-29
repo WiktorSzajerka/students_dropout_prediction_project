@@ -39,7 +39,7 @@ def train_saint(
     set_seed=1,
     dset_seed=5,
     datasplit=(.82, .18),
-    num_workers=4,
+    num_workers=1,
     eval_every=5,
     vision_dset=False,
     # --- pretraining ---
