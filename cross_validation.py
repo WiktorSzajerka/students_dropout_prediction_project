@@ -54,9 +54,12 @@ if __name__ == "__main__":
         scores_table.loc[n, "tabnet_bal_acc"] = balanced_acc
 
         disp = ConfusionMatrixDisplay(confusion_matrix=conf_mat, display_labels= ['Dropout', 'Enrolled', 'Graduate'])
-        disp.plot(cmap=plt.cm.Blues)
-        plt.title('Confusion Matrix')
-        plt.savefig(f"Confusion_matrices/tabnet/tabnet_fold{n}")
+
+        fig, ax = plt.subplots()
+        disp.plot(ax=ax, cmap=plt.cm.Blues)
+        ax.set_title('Confusion Matrix')
+        fig.savefig(f"Confusion_matrices/tabnet/tabnet_fold{n}")
+        plt.close(fig)
 
         saving_path_name = f"tabnet_models/tabnet_model_fold_{n}"
         saved_filepath = clf.save_model(saving_path_name)
@@ -70,9 +73,11 @@ if __name__ == "__main__":
         scores_table.loc[n, "arm-net_bal_acc"] = results["test_balanced_acc"]
 
         disp = ConfusionMatrixDisplay(confusion_matrix=conf_mat, display_labels= ['Dropout', 'Enrolled', 'Graduate'])
-        disp.plot(cmap=plt.cm.Blues)
-        plt.title('Confusion Matrix')
-        plt.savefig(f"Confusion_matrices/ARM-Net/ARM-Net_fold{n}")
+        fig, ax = plt.subplots()
+        disp.plot(ax=ax, cmap=plt.cm.Blues)
+        ax.set_title('Confusion Matrix')
+        fig.savefig(f"Confusion_matrices/ARM-Net/ARM-Net_fold{n}")
+        plt.close(fig)
 
         # Saint training & eval
         results, conf_mat = train_saint(data_path_train=train_data_path, data_path_test=test_data_path, epochs=200, model_name=f'saint_fold_{n}')
@@ -81,7 +86,9 @@ if __name__ == "__main__":
         scores_table.loc[n, "saint_bal_acc"] = results["test_balanced_accuracy"]
 
         disp = ConfusionMatrixDisplay(confusion_matrix=conf_mat, display_labels= ['Dropout', 'Enrolled', 'Graduate'])
-        disp.plot(cmap=plt.cm.Blues)
-        plt.title(f'Confusion Matrix')
-        plt.savefig(f'Confusion_matrices/Saint/Saint_fold{n}')
+        fig, ax = plt.subplots()
+        disp.plot(ax=ax, cmap=plt.cm.Blues)
+        ax.set_title('Confusion Matrix')
+        fig.savefig(f'Confusion_matrices/Saint/Saint_fold{n}')
+        plt.close(fig)
         
