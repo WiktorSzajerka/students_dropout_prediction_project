@@ -4,7 +4,7 @@ import copy
 import numpy as np
 import pandas as pd
 from scipy import stats
-from sklearn.metrics import roc_auc_score, f1_score
+from sklearn.metrics import roc_auc_score, f1_score, balanced_accuracy_score, confusion_matrix
 
 import torch
 import torch.nn as nn
@@ -73,6 +73,24 @@ def evaluate(net, loader, criterion, device, metric='acc', nclass=2):
         raise ValueError(f'unknown metric: {metric}')
     return score, loss_avg.avg
 
+@torch.no_grad()
+def test_metrics(net, loader, device):
+    net.eval()
+    all_labels, all_preds = [], []
+    for batch, labels in loader:
+        batch, labels = batch.to(device), labels.to(device)
+        outputs = net(batch)
+        all_labels.append(labels.cpu().numpy())
+        all_preds.append(outputs.argmax(dim=1).cpu().numpy())
+    y_true, y_pred = np.concatenate(all_labels), np.concatenate(all_preds)
+
+    
+    acuracy = float((y_true == y_pred).mean())
+    balanced_accuracy = balanced_accuracy_score(y_true, y_pred)
+    conf_matx = confusion_matrix(y_true, y_pred)
+
+    return acuracy, balanced_accuracy, conf_matx
+
 
 def train_one_epoch(net, loader, optimizer, criterion, device):
     net.train()
@@ -104,12 +122,11 @@ def run_trial(config, train_loaders, test_loader, model_name, max_epochs, metric
     for epoch in range(max_epochs):
         train_one_epoch(net, train_loader, optimizer, criterion, device)
         val_acc, val_loss = evaluate(net, val_loader, criterion, device, metric, cfg['nclass'])
-        test_acc, test_loss = evaluate(net, test_loader, criterion, device, metric, cfg['nclass'])
-        print(f'epoch-{epoch} val_acc-{val_acc:.4f} test_acc-{test_acc:.4f} config: {config}')
+        print(f'epoch-{epoch} val_acc-{val_acc:.4f} config: {config}')
 
         if best is None or val_acc > best['val_acc']:
-            best = dict(val_acc=val_acc, val_loss=val_loss, test_acc=test_acc,
-                        test_loss=test_loss, size=size, epoch=epoch,
+            best = dict(val_acc=val_acc, val_loss=val_loss, test_acc=None,
+                        test_balanced_acc=None, conf_matx=None, size=size, epoch=epoch,
                         state={k: v.detach().cpu().clone() for k, v in net.state_dict().items()},
                         full_config=cfg)   # includes nclass, nfeat, model
             bad_epochs = 0
@@ -117,6 +134,13 @@ def run_trial(config, train_loaders, test_loader, model_name, max_epochs, metric
             bad_epochs += 1
             if bad_epochs > patience:   # patience=0 -> stop at the first epoch without improvement
                 break
+
+    net.load_state_dict(best["state"])
+    accuracy, balanced_accuracy, conf_matx = test_metrics(net, test_loader, device)
+    best["test_acc"] = accuracy
+    best["test_balanced_acc"] = balanced_accuracy
+    best["conf_matx"] = conf_matx
+
     return best
 
 
@@ -128,6 +152,18 @@ def train_arm_net(
     exp_name: str = 'test',        # experiment name used to store logs
     stdout: str = 'log.txt',       # redirect print() output to this file in the log dir, '' / None to disable
     model: str = 'armnet',         # model type
+    config: dict = {
+    # training config
+    'lr': 1e-3,
+    # model config 
+    'dropout': 0.0,  
+    'mlp_layer': 2,
+    'mlp_hid': 64,
+    'nemb': 16,
+    'alpha': 1.5,
+    'arm_hid': 64,
+    'ensemble': True,
+},                                 # model hyperparameters
     train_data_dir: str = r'data\transformed_data.csv',  # path to the train CSV file (features..., target in last column)
     test_data_dir: str = r'data\transformed_data.csv',  # path to the test CSV file (features..., target in last column)
     metric: str = 'acc',           # evaluation metric: acc / auc / f1
@@ -135,7 +171,9 @@ def train_arm_net(
     repeat: int = 5,               # number of repeats with seeds [seed, seed + repeat)
     seed: int = 2021,              # seed for reproducibility
     max_epochs: int = 100,         # max training epochs per config
-    patience: int = 0,             # early stopping patience (epochs without val improvement)
+    patience: int = 1,             # early stopping patience (epochs without val improvement)
+    grid_search: bool = False,
+    save_number: int = 0
 ):
     args = dict(locals())
     log_dir = f'log/{exp_name}/'
@@ -148,7 +186,7 @@ def train_arm_net(
 
     space = get_config(model)
 
-    repeat_acc, repeat_loss, repeat_rho, repeat_size = [], [], [], []
+    repeat_acc, repeat_bacc, repeat_rho, repeat_size = [], [], [], []
     for s in range(seed, seed + repeat):
         torch.manual_seed(s)
         np.random.seed(s)
@@ -161,20 +199,36 @@ def train_arm_net(
 
         records = []
         best_val = -float('inf')
-        for trial_id in range(num_samples):
-            config = resolve_config(space, rng)
-            try:
-                result = run_trial(config, loaders, test_loader, model, max_epochs, metric, patience, plogger)
-            except Exception as e:
-                plogger(f'Trial {trial_id} failed for config {config}: {e!r}')
-                continue
-            result.update(trial_id=trial_id, config=config)
-            if result['val_acc'] > best_val:
-                best_val = result['val_acc']
-                for r in records: r.pop('state', None)   # free weights of the previous best
-            else:
-                result.pop('state')
-            records.append(result)
+
+        if grid_search == True:
+            for trial_id in range(num_samples):
+                config = resolve_config(space, rng)
+                try:
+                    result = run_trial(config, loaders, test_loader, model, max_epochs, metric, patience, plogger)
+                except Exception as e:
+                    plogger(f'Trial {trial_id} failed for config {config}: {e!r}')
+                    continue
+                result.update(trial_id=trial_id, config=config)
+                if result['val_acc'] > best_val:
+                    best_val = result['val_acc']
+                    for r in records: r.pop('state', None)   # free weights of the previous best
+                else:
+                    result.pop('state')
+                records.append(result)
+        else:
+            for trial_id in range(num_samples):
+                try:
+                    result = run_trial(config, loaders, test_loader, model, max_epochs, metric, patience, plogger)
+                except Exception as e:
+                    plogger(f'Trial {trial_id} failed for config {config}: {e!r}')
+                    continue
+                result.update(trial_id=trial_id, config=config)
+                if result['val_acc'] > best_val:
+                    best_val = result['val_acc']
+                    for r in records: r.pop('state', None)   # free weights of the previous best
+                else:
+                    result.pop('state')
+                records.append(result)
 
         if not records:
             plogger(f'Repeat-{s}\tno successful trials')
@@ -184,10 +238,10 @@ def train_arm_net(
         df = pd.DataFrame([
             {'trial_id': r['trial_id'],
              **{f'config/{k}': v for k, v in r['config'].items()},
-             **{k: r[k] for k in ('val_acc', 'val_loss', 'test_acc', 'test_loss', 'size', 'epoch')}}
+             **{k: r[k] for k in ('val_acc', 'val_loss', 'test_acc','test_balanced_acc' , 'epoch')}}
             for r in records
         ])
-        df.to_csv(f'{log_dir}results_{s}.csv', index=False)
+        df.to_csv(f'{log_dir}results_{save_number}.csv', index=False)
 
         best = max(records, key=lambda r: r['val_acc'])
         train_loader = loaders[0]
@@ -200,12 +254,12 @@ def train_arm_net(
             'scaler_mean': train_loader.transformer.mean_.tolist(),
             'scaler_scale': train_loader.transformer.scale_.tolist(),
             'classes': train_loader.label_encoder.classes_.tolist(),
-        }, f'{log_dir}best_model_{s}.pt')
+        }, f'{log_dir}best_model_{save_number}.pt')
 
         plogger(f'Repeat-{s}\tbest trial id: {best["trial_id"]}\tconfig: {best["config"]}\t'
                 f'parameter size: {best["size"]}\tbest epoch: {best["epoch"]}\t'
                 f'val loss: {best["val_loss"]} val acc: {best["val_acc"]}\t'
-                f'test loss: {best["test_loss"]} test acc: {best["test_acc"]}')
+                f'test acc: {best["test_acc"]} test balanced_acc: {best["test_balanced_acc"]} ')
 
         # spearman correlation between val_acc and test_acc (optional, needs >= 2 varying trials)
         if len(df) >= 2 and df['val_acc'].nunique() > 1 and df['test_acc'].nunique() > 1:
@@ -214,16 +268,17 @@ def train_arm_net(
             rho, pval = float('nan'), float('nan')
         plogger(f'Repeat-{s}\tspearman correlation: {rho}({pval})\n')
 
-        repeat_acc.append(best['test_acc']); repeat_loss.append(best['test_loss'])
         repeat_rho.append(rho); repeat_size.append(best['size'])
+        repeat_acc.append(best['test_acc'])
+        repeat_bacc.append(best['test_balanced_acc'])
 
-    if not repeat_acc:
-        plogger('No successful runs.')
-        return
-    plogger(f'Final report results: loss {np.mean(repeat_loss):.4f}/{np.std(repeat_loss):.4f}\t '
-            f'accuracy {np.mean(repeat_acc):.4f}/{np.std(repeat_acc):.4f}\t'
+
+    plogger(f'Final report results: accuracy {np.mean(repeat_acc):.4f}/{np.std(repeat_acc):.4f}\t'
+            f'balanced acc {np.mean(repeat_bacc):.4f}/{np.std(repeat_bacc):.4f}\t'
             f'spearman correlation {np.nanmean(repeat_rho):.4f}/{np.nanstd(repeat_rho):.4f}\t'
             f'avg parameter size {np.mean(repeat_size):.4f}/{np.std(repeat_size):.4f}')
+
+    return best
 
 
 

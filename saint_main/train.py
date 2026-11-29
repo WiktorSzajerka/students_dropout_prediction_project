@@ -9,7 +9,7 @@ from torch.utils.data import DataLoader
 
 from saint_main.models import SAINT
 from saint_main.data_openml import data_prep_train, data_prep_test, DataSetCatCon
-from saint_main.utils import count_parameters, classification_scores, mean_sq_error
+from saint_main.utils import count_parameters, classification_scores, mean_sq_error, final_classification_scores
 from saint_main.augmentations import embed_data_mask
 
 
@@ -34,6 +34,7 @@ def train_saint(
     epochs=100,
     batchsize=256,
     savemodelroot='./saint_models',
+    model_name = "best_model",
     run_name='testrun',
     set_seed=1,
     dset_seed=5,
@@ -57,7 +58,7 @@ def train_saint(
     lam1=10,
     lam2=1,
     lam3=10,
-    final_mlp_style='sep',                  # 'common' | 'sep'
+    final_mlp_style='sep'              # 'common' | 'sep'
 ):
     """Train SAINT on a CSV file. Returns a dict with the results of the best epoch
     (selected on the validation set) and the path of the saved model."""
@@ -181,7 +182,7 @@ def train_saint(
     best_valid_rmse = float('inf')
     best_test_rmse = None
     best_epoch = None
-    model_path = os.path.join(modelsave_path, 'bestmodel.pth')
+    model_path = os.path.join(modelsave_path, f'{model_name}.pth')
 
     print('Training begins now.')
     for epoch in range(opt.epochs):
@@ -216,9 +217,9 @@ def train_saint(
             model.eval()
             with torch.no_grad():
                 if opt.task in ['binary', 'multiclass']:
-                    accuracy, auroc = classification_scores(
+                    accuracy, _, auroc = classification_scores(
                         model, validloader, device, opt.task, opt.vision_dset)
-                    test_accuracy, test_auroc = classification_scores(
+                    test_accuracy, _,  test_auroc = classification_scores(
                         model, testloader, device, opt.task, opt.vision_dset)
 
                     print('[EPOCH %d] TRAIN LOSS: %.4f' % (epoch + 1, running_loss))
@@ -229,11 +230,12 @@ def train_saint(
 
                     # Model selection on validation accuracy (as in the original script)
                     if accuracy > best_valid_accuracy:
+                        best_model = model
                         best_valid_accuracy = accuracy
                         best_test_auroc = test_auroc
                         best_test_accuracy = test_accuracy
                         best_epoch = epoch + 1
-                        torch.save(model.state_dict(), model_path)
+                        
                 else:
                     valid_rmse = mean_sq_error(model, validloader, device, opt.vision_dset)
                     test_rmse = mean_sq_error(model, testloader, device, opt.vision_dset)
@@ -246,6 +248,14 @@ def train_saint(
                         best_epoch = epoch + 1
                         torch.save(model.state_dict(), model_path)
             model.train()
+
+    torch.save(best_model.state_dict(), model_path)
+    best_model.eval()
+    with torch.no_grad():
+        if opt.task in ['binary', 'multiclass']:
+            test_accuracy, test_balanced_accuracy, conf_mat, test_auroc = final_classification_scores(
+                model, testloader, device, opt.task, opt.vision_dset)
+            
 
     total_parameters = count_parameters(model)
     print('TOTAL NUMBER OF PARAMS: %d' % total_parameters)
@@ -263,13 +273,13 @@ def train_saint(
         results.update(test_auroc=best_test_auroc, test_accuracy=best_test_accuracy,
                        valid_accuracy=best_valid_accuracy)
     elif opt.task == 'multiclass':
-        print('Accuracy on best model:  %.3f' % best_test_accuracy)
-        results.update(test_accuracy=best_test_accuracy, test_auroc=best_test_auroc,
+        print('Accuracy on best model:  %.3f' % test_accuracy)
+        results.update(test_accuracy=test_accuracy, test_balanced_accuracy=test_balanced_accuracy, test_auroc=best_test_auroc,
                        valid_accuracy=best_valid_accuracy)
     else:
         print('RMSE on best model:  %.3f' % best_test_rmse)
         results.update(test_rmse=best_test_rmse, valid_rmse=best_valid_rmse)
-    return results
+    return results, conf_mat
 
 
 if __name__ == '__main__':
